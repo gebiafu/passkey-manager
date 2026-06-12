@@ -1,0 +1,355 @@
+<template>
+  <a-layout class="main-layout">
+    <a-layout-sider width="250" theme="light" class="sider">
+      <div class="logo-header">
+        <LockOutlined class="logo-icon" />
+        <span class="logo-text">PassKey</span>
+      </div>
+
+      <a-menu mode="inline" :selected-keys="[selectedGroupId]">
+        <a-menu-item v-for="group in groups" :key="group.id" @click="selectGroup(group.id)">
+          <FolderOutlined />
+          {{ group.name }}
+        </a-menu-item>
+      </a-menu>
+
+      <div class="sider-footer">
+        <a-button type="primary" block @click="showGroupModal = true">
+          <PlusOutlined /> 新建分组
+        </a-button>
+      </div>
+    </a-layout-sider>
+
+    <a-layout>
+      <a-layout-header class="header">
+        <a-input-search v-model:value="searchQuery" placeholder="搜索密码..." style="max-width: 400px" @search="handleSearch" />
+        <div class="header-actions">
+          <a-button type="primary" @click="showEntryModal = true">
+            <PlusOutlined /> 新建密码
+          </a-button>
+          <a-dropdown v-if="windowsHelloAvailable">
+            <a-button>
+              <SafetyOutlined /> Windows Hello
+            </a-button>
+            <template #overlay>
+              <a-menu>
+                <a-menu-item v-if="!windowsHelloEnabled" @click="handleEnableWindowsHello">
+                  <SafetyOutlined /> 启用 Windows Hello
+                </a-menu-item>
+                <a-menu-item v-else @click="handleDisableWindowsHello" danger>
+                  <DeleteOutlined /> 禁用 Windows Hello
+                </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+          <a-button @click="handleLock">
+            <LogoutOutlined /> 锁定
+          </a-button>
+        </div>
+      </a-layout-header>
+
+      <a-layout-content class="content">
+        <a-list :data-source="entries" :loading="loading">
+          <template #renderItem="{ item }">
+            <a-list-item>
+              <a-list-item-meta :title="item.title" :description="item.username || '无用户名'">
+                <template #avatar>
+                  <a-avatar><KeyOutlined /></a-avatar>
+                </template>
+              </a-list-item-meta>
+              <template #actions>
+                <a-button type="link" @click="copyPassword(item.password)">
+                  <CopyOutlined /> 复制
+                </a-button>
+                <a-button type="link" danger @click="handleDelete(item.id)">
+                  <DeleteOutlined /> 删除
+                </a-button>
+              </template>
+            </a-list-item>
+          </template>
+        </a-list>
+      </a-layout-content>
+    </a-layout>
+
+    <a-modal v-model:open="showGroupModal" title="新建分组" @ok="handleCreateGroup">
+      <a-form-item label="分组名称">
+        <a-input v-model:value="newGroupName" placeholder="请输入分组名称" />
+      </a-form-item>
+    </a-modal>
+
+    <a-modal v-model:open="showEntryModal" title="新建密码" @ok="handleCreateEntry" :width="500">
+      <a-form :model="newEntry" layout="vertical">
+        <a-form-item label="标题">
+          <a-input v-model:value="newEntry.title" />
+        </a-form-item>
+        <a-form-item label="用户名">
+          <a-input v-model:value="newEntry.username" />
+        </a-form-item>
+        <a-form-item label="密码">
+          <a-input-password v-model:value="newEntry.password" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+  </a-layout>
+</template>
+
+<script setup lang="ts">
+import { ref, onMounted } from 'vue';
+import { message, Modal } from 'ant-design-vue';
+import { LockOutlined, FolderOutlined, PlusOutlined, LogoutOutlined, KeyOutlined, CopyOutlined, DeleteOutlined, SafetyOutlined } from '@ant-design/icons-vue';
+import { listGroups, createGroup, listEntries, createEntry, deleteEntry, searchEntries, lockVault, saveVault, copyPasswordWithTimeout, isWindowsHelloAvailable, authenticateWindowsHello, storeWindowsHelloKey, removeWindowsHelloKey } from '../utils/api';
+import { useAuthStore } from '../stores/auth';
+
+const authStore = useAuthStore();
+const groups = ref<any[]>([]);
+const entries = ref<any[]>([]);
+const selectedGroupId = ref('');
+const loading = ref(false);
+const searchQuery = ref('');
+const showGroupModal = ref(false);
+const showEntryModal = ref(false);
+const newGroupName = ref('');
+const newEntry = ref({ title: '', username: '', password: '' });
+const windowsHelloAvailable = ref(false);
+const windowsHelloEnabled = ref(false);
+
+onMounted(async () => {
+  await loadGroups();
+  await checkWindowsHello();
+
+  // 首次解锁后提示启用 Windows Hello
+  const hasPrompted = localStorage.getItem('windowsHelloPrompted');
+  if (windowsHelloAvailable.value && !windowsHelloEnabled.value && !hasPrompted) {
+    setTimeout(() => {
+      Modal.confirm({
+        title: '启用 Windows Hello？',
+        content: '使用生物识别（指纹、面部识别）快速解锁密码库，无需每次输入密码。',
+        okText: '启用',
+        cancelText: '稍后',
+        onOk: async () => {
+          await handleEnableWindowsHello();
+        },
+        onCancel: () => {
+          localStorage.setItem('windowsHelloPrompted', 'true');
+        }
+      });
+    }, 2000);
+  }
+});
+
+async function checkWindowsHello() {
+  try {
+    windowsHelloAvailable.value = await isWindowsHelloAvailable();
+    // 检查是否已启用（通过检查 localStorage 或其他方式）
+    windowsHelloEnabled.value = localStorage.getItem('windowsHelloEnabled') === 'true';
+  } catch (e) {
+    windowsHelloAvailable.value = false;
+  }
+}
+
+async function handleEnableWindowsHello() {
+  try {
+    // 进行生物识别认证
+    const authenticated = await authenticateWindowsHello();
+    if (!authenticated) {
+      message.error('Windows Hello 认证失败');
+      return;
+    }
+
+    // 存储密钥
+    const vaultPath = authStore.vaultPath || localStorage.getItem('lastVaultPath') || '';
+    if (!vaultPath) {
+      message.error('无法获取密码库路径');
+      return;
+    }
+
+    await storeWindowsHelloKey(vaultPath);
+    windowsHelloEnabled.value = true;
+    localStorage.setItem('windowsHelloEnabled', 'true');
+    localStorage.setItem('windowsHelloPrompted', 'true');
+    message.success('Windows Hello 已启用！下次可直接使用生物识别解锁');
+  } catch (e: any) {
+    message.error('启用失败：' + (e.message || e.toString()));
+  }
+}
+
+async function handleDisableWindowsHello() {
+  Modal.confirm({
+    title: '确认禁用 Windows Hello？',
+    content: '禁用后将删除存储的密钥，下次需要输入密码解锁。',
+    okText: '确认',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      try {
+        const vaultPath = authStore.vaultPath || localStorage.getItem('lastVaultPath') || '';
+        if (vaultPath) {
+          await removeWindowsHelloKey(vaultPath);
+        }
+        windowsHelloEnabled.value = false;
+        localStorage.removeItem('windowsHelloEnabled');
+        message.success('Windows Hello 已禁用');
+      } catch (e: any) {
+        message.error('禁用失败：' + (e.message || e.toString()));
+      }
+    }
+  });
+}
+
+async function loadGroups() {
+  try {
+    groups.value = await listGroups();
+    if (groups.value.length > 0) {
+      selectGroup(groups.value[0].id);
+    }
+  } catch (e: any) {
+    message.error('加载分组失败：' + e);
+  }
+}
+
+async function selectGroup(groupId: string) {
+  selectedGroupId.value = groupId;
+  loading.value = true;
+  try {
+    entries.value = await listEntries(groupId);
+  } catch (e: any) {
+    message.error('加载密码失败：' + e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function handleSearch() {
+  if (!searchQuery.value) {
+    if (selectedGroupId.value) selectGroup(selectedGroupId.value);
+    return;
+  }
+  loading.value = true;
+  try {
+    entries.value = await searchEntries(searchQuery.value);
+  } catch (e: any) {
+    message.error('搜索失败：' + e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function handleCreateGroup() {
+  if (!newGroupName.value) {
+    message.error('请输入分组名称');
+    return;
+  }
+  try {
+    await createGroup(newGroupName.value, null);
+    await loadGroups();
+    showGroupModal.value = false;
+    newGroupName.value = '';
+    message.success('创建成功');
+  } catch (e: any) {
+    message.error('创建失败：' + e);
+  }
+}
+
+async function handleCreateEntry() {
+  if (!newEntry.value.title || !newEntry.value.password) {
+    message.error('请填写标题和密码');
+    return;
+  }
+  try {
+    await createEntry(selectedGroupId.value, newEntry.value.title, newEntry.value.username || null, newEntry.value.password);
+    await saveVault();
+    await selectGroup(selectedGroupId.value);
+    showEntryModal.value = false;
+    newEntry.value = { title: '', username: '', password: '' };
+    message.success('创建成功');
+  } catch (e: any) {
+    message.error('创建失败：' + e);
+  }
+}
+
+async function handleDelete(id: string) {
+  try {
+    await deleteEntry(id);
+    await saveVault();
+    await selectGroup(selectedGroupId.value);
+    message.success('删除成功');
+  } catch (e: any) {
+    message.error('删除失败：' + e);
+  }
+}
+
+async function copyPassword(password: string) {
+  try {
+    await copyPasswordWithTimeout(password, 30);
+    message.success('密码已复制到剪贴板，30秒后自动清空');
+  } catch (e: any) {
+    message.error('复制失败：' + e);
+  }
+}
+
+async function handleLock() {
+  try {
+    await lockVault();
+    window.location.reload();
+  } catch (e: any) {
+    message.error('锁定失败：' + e);
+  }
+}
+</script>
+
+<style scoped>
+.main-layout {
+  min-height: 100vh;
+}
+
+.sider {
+  border-right: 1px solid #f0f0f0;
+}
+
+.logo-header {
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid #f0f0f0;
+  gap: 8px;
+}
+
+.logo-icon {
+  font-size: 24px;
+  color: #1890ff;
+}
+
+.logo-text {
+  font-size: 20px;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.sider-footer {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  padding: 16px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.header {
+  background: white;
+  border-bottom: 1px solid #f0f0f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.content {
+  padding: 24px;
+  background: #f5f5f5;
+}
+</style>

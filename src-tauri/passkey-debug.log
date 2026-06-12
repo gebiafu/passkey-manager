@@ -1,0 +1,49 @@
+=== 解锁密码库 ===
+路径: E:\my-passwords.pkey
+密码: _windows_hello_auth_
+密码长度: 20
+解密失败: Decryption failed: Error
+=== 创建密码库 ===
+路径: E:\test-normal.pkey
+密码: abc123
+密码长度: 6
+创建成功
+
+=== 解锁密码库 ===
+路径: E:\test-normal.pkey
+密码: abc123
+密码长度: 6
+解密失败: Decryption failed: Error
+=== 解锁密码库 ===
+路径: E:\test-normal.pkey
+密码: _windows_hello_auth_
+密码长度: 20
+解密失败: Decryption failed: Error
+=== 创建密码库 ===
+路径: E:\afu.pkey
+密码: 0306
+密码长度: 4
+=== 创建密码库 ===
+路径: E:\afu.pkey
+密码: 0306
+密码长度: 4
+=== 解锁密码库 ===
+路径: E:\my-passwords.pkey
+密码: 030600
+密码长度: 6
+=== 创建密码库 ===
+路径: E:\afu.pkey
+密码: 0306
+密码长度: 4
+=== 创建密码库 ===
+路径: E:\my-passwords.pkey
+密码: 1234
+密码长度: 4
+=== 创建密码库 ===
+路径: E:\afu.pkey
+密码: 123
+密码长度: 3
+步骤1: 创建新 Vault...
+步骤2: 转换为字节...
+步骤3: 生成 salt...
+步骤4: 派生密钥...
